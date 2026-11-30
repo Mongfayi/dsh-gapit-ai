@@ -1,7 +1,20 @@
 # 面向 DeepSeek Harness 的 GAPIT AI 技能
 我一天用完了trae的赠送积分，遂转向dsh
 
-本仓库把 **GAPIT AI** 技能打包成 DeepSeek Harness（DSH）插件 bundle：一个面向 R 的 GAPIT 4.1 专家，覆盖 GWAS 与基因组选择（GS）的模型选择、参数语义、报错排查、结果解读，并能生成可直接运行的 R 分析流程。
+本仓库把 **GAPIT AI** 技能接进 DeepSeek Harness（DSH）：一个面向 R 的 GAPIT 4.1 专家，覆盖 GWAS 与基因组选择（GS）的模型选择、参数语义、报错排查、结果解读，并能生成可直接运行的 R 分析流程。
+
+与早期版本不同，插件本体**不再包含技能的副本**。它只负责在安装后从上游仓库拉取技能、在本地缓存、并定期检查上游更新——技能内容始终以上游为准。
+
+## 工作方式
+
+1. 插件激活约 1.5 秒后，向 GitHub 查询 `jiabowang/GAPIT-AI` 分支头提交。
+2. 首次运行把上游 `marketplace/gapit-ai/` 自包含技能包（`SKILL.md`、GAPIT 函数库、三个 R 模板、问题库，共 6 个文件、约 800 KB）下载到：
+   `$DSH_HOME/plugin-data/gapit-ai/commits/<commit>/`
+3. 技能 provider 以该目录为 **Base directory** 提供 `gapit-ai` 技能，因此上游 `SKILL.md` 中的 `resources/...` 相对路径可以直接解析。
+4. 之后每 6 小时（可配置）比较一次上游提交：有新提交就下载到临时目录、整目录原子切换，保留上一个提交供正在进行的加载使用，并让技能目录刷新。
+5. GitHub API 不可用（限流、断网）时，改为比较分支头 `SKILL.md` 的 SHA-256；已有缓存时离线也能继续使用。
+
+网络请求走系统 `curl`（尊重操作系统证书库），仅在 `curl` 不可用时退回 Node 的 `fetch`。
 
 ## 在 DeepSeek Harness 中安装
 
@@ -13,57 +26,71 @@ https://github.com/Mongfayi/dsh-gapit-ai
 
 再点 **安装**。DSH 会把仓库作为 git 依赖安装到当前 profile，完成后插件列表中出现 **GAPIT AI**，技能目录中新增 `gapit-ai`。
 
-也可以把仓库克隆到本地，在同一对话框里填本地目录路径（包含 `package.json` 的那一层）安装；这种方式是链接安装，适合边改边试。
+- 首次使用技能需要联网；下载完成后进入本地缓存，断网也能加载。
+- 从 1.x 升级：卸载后在插件页重新添加一次（bundle 内容与元数据都变了）。
+- 如果此前把该技能以普通文件夹形式装在 `~/.dsh/skills/gapit-ai`（或项目内 `.dsh/skills/gapit-ai`），请先删除那份副本：更近的文件系统层会盖住插件提供的同名技能。
 
-> 如果此前把该技能以普通文件夹形式装在 `~/.dsh/skills/gapit-ai`（或项目内 `.dsh/skills/gapit-ai`），请先删除那份副本：文件系统 provider 位于更近的注册层，会盖住插件提供的同名技能，rank 高低不起作用。
+## 配置
+
+在启动 DSH 的 shell 中设置环境变量（需要 DSH Host 进程可见）：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `GAPIT_AI_REPO` | `jiabowang/GAPIT-AI` | 上游仓库；可指向镜像或自己的 fork |
+| `GAPIT_AI_BRANCH` | `main` | 跟踪的分支 |
+| `GAPIT_AI_CACHE_DIR` | `$DSH_HOME/plugin-data/gapit-ai` | 缓存目录 |
+| `GAPIT_AI_AUTO_UPDATE` | `1` | 设为 `0` 关闭后台自动检查 |
+| `GAPIT_AI_CHECK_HOURS` | `6` | 后台检查间隔（小时），支持小数 |
+| `GAPIT_AI_TIMEOUT_MS` | `30000` | 单次 HTTP 超时 |
+| `GAPIT_AI_GITHUB_TOKEN` | 空 | 可选；提高 API 限额，避免 60 次/小时限制 |
 
 ## 提供什么
 
-- 技能目录中的一个 `gapit-ai` 技能（模型可调用，也可由用户主动调用，按需加载）。
-- 技能内容全部随插件分发：`SKILL.md` 是入口，`references/` 按需渐进读取，`resources/` 内置 GAPIT 函数库（21,143 行）、三个 R 模板（GWAS、GS、多模型对比），以及 304 条真实问题题库。
-- 已同步上游 GAPIT AI v1.0-beta.1.5：新增多模型 GWAS 对比模板，环境预检加入 `bigmemory` / `lme4` / `Matrix`，并纳入 v1.5 的“用户反馈驱动”硬规则。
-
-不调用技能时不会执行任何代码；bundle 不注册工具，也不改动用户文件。
+- 技能目录中的一个 `gapit-ai` 技能（模型可调用，也可由用户主动调用，按需加载）。目录里显示的是上游英文 `description`。
+- 技能内容 = 上游 `marketplace/gapit-ai` 的当前版本：`SKILL.md`、GAPIT 函数库（21,143 行）、GWAS / GS / 多模型对比三个 R 模板、304 条真实问题题库。
+- 插件不注册工具、不执行任何代码；只有 Agent 加载技能后，才可能按技能指示运行 R。
 
 ## 环境要求
 
-R 4.x 及 GAPIT 运行依赖：`ape`、`bigmemory`、`EMMREML`、`genetics`、`gplots`、`htmltools`、`magrittr`、`lme4`、`MASS`、`multtest`、`plotly`、`RcppArmadillo`、`scatterplot3d`、`snowfall`。安装与排错见技能的 `references/troubleshooting.md`；可选包为 `BGLR`、`rrBLUP`、`data.table`。
+R 4.x 及 GAPIT 运行依赖：`ape`、`bigmemory`、`EMMREML`、`genetics`、`gplots`、`htmltools`、`magrittr`、`lme4`、`MASS`、`multtest`、`plotly`、`RcppArmadillo`、`scatterplot3d`、`snowfall`。可选包为 `BGLR`、`rrBLUP`、`data.table`。
 
 ## 目录结构
 
 ```
 package.json          bundle 清单（dsh.bundle.patch）
 cordis.patch.yml      插入 Host 行 `gapit-ai`
-index.js              skill provider：列出/加载 skills/gapit-ai/SKILL.md
+index.js              上游下载器 + skill provider（无技能内容）
 locale/{en,zh}.json   插件管理中的标题与说明
 icon.svg              Manhattan 峰图标
-skills/gapit-ai/      SKILL.md + references/ + resources/（技能本体）
+
+$DSH_HOME/plugin-data/gapit-ai/
+├── state.json        当前提交、技能哈希、最近检查时间
+└── commits/<sha>/    上游 marketplace 技能包（最多保留两个提交）
 ```
 
 ## 使用技能
 
-在任意会话中直接提出 GWAS / GS 需求（例如"对这些文件跑 BLINK GWAS"或"解释 GAGBLUP 的参数"）。Agent 会根据描述发现技能并调用 `skill` 工具，加载入口文件，并把插件包内的 `skills/gapit-ai` 作为技能的 **Base directory**。
+在任意会话中直接提出 GWAS / GS 需求（例如"对这些文件跑 BLINK GWAS"或"解释 GAGBLUP 的参数"）。Agent 会根据描述发现技能并调用 `skill` 工具，加载上游入口文件；加载器报告的 **Base directory** 就是缓存里的提交目录。
 
-R 模板不会猜测该路径。运行前把模板里的 `skill_dir` 设为加载器报告的 Base directory，或在 shell 中导出 `GAPIT_SKILL_DIR`：
+上游模板不会猜测路径。运行前把模板里的 `skill_dir` 设为该 Base directory，或导出 `GAPIT_SKILL_DIR`：
 
 ```bash
-export GAPIT_SKILL_DIR="$PWD/skills/gapit-ai"
+# Base directory 以 skill_resources 报告为准，形如：
+export GAPIT_SKILL_DIR="$HOME/.dsh/plugin-data/gapit-ai/commits/<sha>"
 Rscript my_gwas.R
 ```
 
 ## 更新与卸载
 
-从 GitHub 安装的是某个提交的快照，仓库更新后需要重新安装才会生效：在插件管理中卸载 **GAPIT AI**，再按上面的步骤添加一次。
-
-如果是本地目录（链接）安装，修改 `skills/gapit-ai/` 后新开会话就会生效；只有 `package.json`、`cordis.patch.yml`、`index.js`、locale 或图标变化时才需要重新安装 bundle。
-
-卸载 bundle 后技能会从目录中消失；链接安装的技能文件仍留在磁盘上。
+- **技能内容**：自动跟随上游提交，无需重装插件。想立即检查，可重启 DSH，或在插件设置里把 `GAPIT_AI_CHECK_HOURS` 调小；也可以删除 `$DSH_HOME/plugin-data/gapit-ai` 后重新加载技能，强制全量下载。
+- **插件代码**（`index.js`、manifest、图标等）：仍是 git 快照，仓库更新后需要在插件页重新安装一次。
+- 卸载插件后技能立即从目录消失；缓存目录会保留，可手动删除。
 
 ## 许可证
 
-本项目以 **GNU General Public License v3.0**（`GPL-3.0-only`）发布，参见 [LICENSE](LICENSE)。
+本插件代码以 **GNU General Public License v3.0**（`GPL-3.0-only`）发布，参见 [LICENSE](LICENSE)。
 
-它是 [GAPIT-AI](https://github.com/jiabowang/GAPIT-AI)（GPL-3.0）的衍生作品；GAPIT-AI 内置的 [GAPIT](https://github.com/jiabowang/GAPIT) 函数库为 GPL (>= 2)。版权归属、使用的上游材料以及为 DSH 所做的修改均记录在 [NOTICE](NOTICE) 中。再分发本作品或修改版时，必须保留 GPL-3.0 条款、版权声明，并说明你的修改。
+上游 GAPIT-AI 技能包（GPL-3.0，内置的 GAPIT 函数库为 GPL (>= 2)）不再随本仓库分发，而是在运行时从上游下载；本仓库不声称对其拥有版权。版权归属、运行时下载的内容与 GPL 合规说明见 [NOTICE](NOTICE)。再分发本插件或修改版时，必须保留 GPL-3.0 条款、版权声明，并说明你的修改。
 
 ## 引用
 

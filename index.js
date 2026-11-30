@@ -1,23 +1,58 @@
 /**
- * DSH bundle that publishes the GAPIT AI skill.
+ * DSH bundle that publishes the GAPIT AI skill from upstream.
  *
- * The skill payload (SKILL.md, references/, resources/) lives in
- * `skills/gapit-ai/` next to this file. A skill provider is registered on the
- * Host registry so the skill appears in the catalog exactly while the bundle is
- * installed and enabled. The skill body is read from disk on load, so editing
- * the payload does not require reinstalling the bundle.
+ * The bundle itself carries no upstream content. It downloads the self-contained
+ * marketplace skill package from jiabowang/GAPIT-AI into
+ * $DSH_HOME/plugin-data/gapit-ai, serves it through a skill provider, and keeps
+ * a timer that swaps in new upstream commits without reinstalling the plugin.
  */
 
-import { readFile } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import os from 'node:os'
+import crypto from 'node:crypto'
 
 const PROVIDER_NAME = 'gapit-ai'
 const SKILL_RANK = 300 // same order as "custom" skill roots: above user roots, below project roots
-const SKILL_DIR = fileURLToPath(new URL('./skills/gapit-ai', import.meta.url))
-const SKILL_FILE = path.join(SKILL_DIR, 'SKILL.md')
+const DEFAULT_REPO = 'jiabowang/GAPIT-AI'
+const DEFAULT_BRANCH = 'main'
 
+/** Files of the upstream marketplace skill package, relative to its root. */
+const PACKAGE_FILES = [
+  'SKILL.md',
+  'resources/gapit_functions.txt',
+  'resources/question_bank_public.jsonl',
+  'resources/GAPIT AI coding/GAPIT_AI_GWAS_template.R',
+  'resources/GAPIT AI coding/GAPIT_AI_GS_template.R',
+  'resources/GAPIT AI coding/GAPIT_AI_GWAS_multi_template.R',
+]
+
+const PACKAGE_PREFIX = 'marketplace/gapit-ai/'
 const NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const RETRY_AFTER_MS = 60_000
+const STARTUP_DELAY_MS = 1_500
+const MAX_CACHED_COMMITS = 2
+
+/** Resolve settings from the loader row config, environment variables, or defaults. */
+function resolveConfig(config) {
+  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  const number = (value, fallback) => {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+  }
+  const repo = String(config?.repo ?? process.env.GAPIT_AI_REPO ?? DEFAULT_REPO).trim()
+  if (!REPO_PATTERN.test(repo)) throw new Error(`invalid upstream repository: "${repo}"`)
+  return {
+    repo,
+    branch: String(config?.branch ?? process.env.GAPIT_AI_BRANCH ?? DEFAULT_BRANCH).trim(),
+    cacheDir: config?.cacheDir ?? process.env.GAPIT_AI_CACHE_DIR ?? path.join(dshHome, 'plugin-data', 'gapit-ai'),
+    autoUpdate: config?.autoUpdate ?? process.env.GAPIT_AI_AUTO_UPDATE !== '0',
+    checkHours: number(config?.checkIntervalHours ?? process.env.GAPIT_AI_CHECK_HOURS, 6),
+    timeoutMs: number(config?.timeoutMs ?? process.env.GAPIT_AI_TIMEOUT_MS, 30_000),
+  }
+}
 
 /** Unquote a single YAML scalar. */
 function scalar(raw) {
@@ -91,14 +126,13 @@ function parseFrontmatter(text) {
   return { data, body }
 }
 
-/** Load and validate the skill payload from disk. */
-async function readSkill() {
-  const text = await readFile(SKILL_FILE, 'utf8')
+/** Turn raw SKILL.md text into the fields the skill registry consumes. */
+function parseSkill(text) {
   const { data, body } = parseFrontmatter(text)
   const name = typeof data.name === 'string' ? data.name.trim() : ''
   const description = typeof data.description === 'string' ? data.description.replace(/\s+/g, ' ').trim() : ''
-  if (!NAME_PATTERN.test(name)) throw new Error(`invalid skill name in ${SKILL_FILE}: "${name}"`)
-  if (description === '') throw new Error(`missing skill description in ${SKILL_FILE}`)
+  if (!NAME_PATTERN.test(name)) throw new Error(`invalid upstream skill name: "${name}"`)
+  if (description === '') throw new Error('upstream SKILL.md has no description')
   const metadata = data.metadata !== null && typeof data.metadata === 'object' && !Array.isArray(data.metadata)
     ? data.metadata
     : undefined
@@ -111,19 +145,172 @@ async function readSkill() {
   }
 }
 
-function candidate(skill) {
-  return {
-    path: SKILL_FILE,
-    name: skill.name,
-    description: skill.description,
-    ...(skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse }),
-    invocation: { modelInvocable: true, userInvocable: true },
-    source: 'custom',
-    provider: PROVIDER_NAME,
-    rank: SKILL_RANK,
-    locator: { skillFile: SKILL_FILE, skillDir: SKILL_DIR },
-    resourceBase: { kind: 'directory', path: SKILL_DIR },
-    ...(skill.metadata === undefined ? {} : { metadata: skill.metadata }),
+function sha256(value) {
+  return crypto.createHash('sha256').update(value).digest('hex')
+}
+
+function safeRef(value) {
+  return String(value).replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80)
+}
+
+function encodePath(relative) {
+  return relative.split('/').map(segment => encodeURIComponent(segment)).join('/')
+}
+
+async function exists(target) {
+  try {
+    await stat(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function readState(cacheDir) {
+  try {
+    const parsed = JSON.parse(await readFile(path.join(cacheDir, 'state.json'), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return null
+    if (typeof parsed.ref !== 'string' || !/^[A-Za-z0-9._-]+$/.test(parsed.ref)) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+async function writeState(cacheDir, state) {
+  await mkdir(cacheDir, { recursive: true })
+  const target = path.join(cacheDir, 'state.json')
+  const temporary = `${target}.${process.pid}.tmp`
+  await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`)
+  await rename(temporary, target)
+}
+
+function rawUrl(repo, ref, relative) {
+  return `https://raw.githubusercontent.com/${repo}/${encodePath(ref)}/${encodePath(PACKAGE_PREFIX + relative)}`
+}
+
+function curlOnce(binary, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    const stdout = []
+    const stderr = []
+    child.stdout.on('data', chunk => stdout.push(chunk))
+    child.stderr.on('data', chunk => stderr.push(chunk))
+    child.on('error', reject)
+    child.on('close', code => {
+      if (code !== 0) {
+        reject(new Error(`curl exited ${code}: ${Buffer.concat(stderr).toString().trim()}`))
+        return
+      }
+      const output = Buffer.concat(stdout)
+      const newline = output.lastIndexOf(0x0a)
+      if (newline < 0) {
+        reject(new Error('curl produced no HTTP status code'))
+        return
+      }
+      resolve({ status: Number(output.subarray(newline + 1).toString().trim()), body: output.subarray(0, newline) })
+    })
+  })
+}
+
+/**
+ * HTTP GET through the system curl, which follows the operating system trust
+ * store (Node's bundled CA store rejects the local TLS interception chain).
+ * Falls back to fetch when curl is unavailable.
+ */
+async function httpGet(url, { timeoutMs, headers = {} }) {
+  const seconds = Math.max(1, Math.ceil(timeoutMs / 1000))
+  const args = [
+    '-sS', '-L',
+    '--max-time', String(seconds),
+    '--connect-timeout', String(Math.min(seconds, 15)),
+  ]
+  for (const [name, value] of Object.entries({ 'user-agent': 'dsh-gapit-ai', ...headers })) {
+    args.push('-H', `${name}: ${value}`)
+  }
+  args.push('-w', '\n%{http_code}', url)
+
+  const binaries = ['curl', '/usr/bin/curl', '/opt/homebrew/bin/curl', '/usr/local/bin/curl']
+  for (const binary of binaries) {
+    try {
+      return await curlOnce(binary, args)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+  }
+
+  try {
+    const response = await fetch(url, {
+      headers: { 'user-agent': 'dsh-gapit-ai', ...headers },
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    return { status: response.status, body: Buffer.from(await response.arrayBuffer()) }
+  } catch (fetchError) {
+    throw new Error(`no HTTPS transport available: curl missing, fetch failed (${fetchError instanceof Error ? fetchError.message : String(fetchError)})`)
+  }
+}
+
+/** Latest commit sha on the tracked branch. */
+async function latestSha(cfg) {
+  const url = `https://api.github.com/repos/${cfg.repo}/commits/${encodeURIComponent(cfg.branch)}`
+  const headers = { accept: 'application/vnd.github+json' }
+  if (process.env.GAPIT_AI_GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GAPIT_AI_GITHUB_TOKEN}`
+  const { status, body } = await httpGet(url, { timeoutMs: cfg.timeoutMs, headers })
+  if (status !== 200) throw new Error(`GitHub API HTTP ${status}`)
+  const sha = JSON.parse(body.toString('utf8')).sha
+  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('GitHub API returned no commit sha')
+  return sha
+}
+
+async function remoteSkillText(cfg, ref = cfg.branch) {
+  const { status, body } = await httpGet(rawUrl(cfg.repo, ref, 'SKILL.md'), { timeoutMs: cfg.timeoutMs })
+  if (status !== 200) throw new Error(`upstream SKILL.md HTTP ${status}`)
+  return body.toString('utf8')
+}
+
+/** Download the upstream package into a fresh temporary directory. */
+async function downloadPackage(cfg, ref, log) {
+  const temporary = path.join(cfg.cacheDir, `.tmp-${process.pid}-${Date.now()}`)
+  await mkdir(temporary, { recursive: true })
+  try {
+    for (const relative of PACKAGE_FILES) {
+      const url = rawUrl(cfg.repo, ref, relative)
+      const { status, body } = await httpGet(url, { timeoutMs: cfg.timeoutMs })
+      if (status !== 200) throw new Error(`download ${relative} failed: HTTP ${status}`)
+      const target = path.join(temporary, ...relative.split('/'))
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, body)
+    }
+    const text = await readFile(path.join(temporary, 'SKILL.md'), 'utf8')
+    const skill = parseSkill(text)
+    return { temporary, skill, skillHash: sha256(text) }
+  } catch (error) {
+    await rm(temporary, { recursive: true, force: true }).catch(() => {})
+    log(`download failed: ${error instanceof Error ? error.message : String(error)}`)
+    throw error
+  }
+}
+
+async function pruneCommits(cfg, keepRef) {
+  const root = path.join(cfg.cacheDir, 'commits')
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const keep = new Set([keepRef])
+  const candidates = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+    if (keep.has(entry.name)) continue
+    try {
+      candidates.push({ name: entry.name, mtime: (await stat(path.join(root, entry.name))).mtimeMs })
+    } catch { /* raced with cleanup */ }
+  }
+  candidates.sort((a, b) => b.mtime - a.mtime)
+  for (const candidate of candidates.slice(MAX_CACHED_COMMITS - 1)) {
+    await rm(path.join(root, candidate.name), { recursive: true, force: true }).catch(() => {})
   }
 }
 
@@ -133,35 +320,193 @@ function candidate(skill) {
  */
 export const inject = ['skills']
 
-export function apply(ctx) {
+export function apply(ctx, config) {
+  const cfg = resolveConfig(config)
+  const log = (message) => ctx.logger?.info?.(`[gapit-ai] ${message}`)
   const warn = (message) => ctx.logger?.warn?.(`[gapit-ai] ${message}`)
 
-  ctx.effect(() => ctx.skills.registerProvider(() => ({
-    name: PROVIDER_NAME,
-    async list() {
-      try {
-        const skill = await readSkill()
-        return [candidate(skill)]
-      } catch (error) {
-        warn(`skill payload unavailable: ${error instanceof Error ? error.message : String(error)}`)
-        return []
+  const commitsDir = path.join(cfg.cacheDir, 'commits')
+  let control = null
+  let busy = null
+  let lastFailureAt = 0
+
+  async function commitDirFor(ref) {
+    return path.join(commitsDir, safeRef(ref))
+  }
+
+  async function serve() {
+    const state = await readState(cfg.cacheDir)
+    if (state === null) return null
+    const dir = await commitDirFor(state.ref)
+    const skillFile = path.join(dir, 'SKILL.md')
+    if (!(await exists(skillFile))) return null
+    const skill = parseSkill(await readFile(skillFile, 'utf8'))
+    return { state, dir, skillFile, skill }
+  }
+
+  async function install(ref, { sha }) {
+    const target = await commitDirFor(ref)
+    const { temporary, skill, skillHash } = await downloadPackage(cfg, ref, warn)
+    if (await exists(target)) {
+      await rm(temporary, { recursive: true, force: true })
+    } else {
+      await mkdir(commitsDir, { recursive: true })
+      await rename(temporary, target)
+    }
+    const state = {
+      ref: safeRef(ref),
+      sha: sha ?? null,
+      skillHash,
+      repo: cfg.repo,
+      fetchedAt: new Date().toISOString(),
+      checkedAt: new Date().toISOString(),
+    }
+    await writeState(cfg.cacheDir, state)
+    await pruneCommits(cfg, state.ref)
+    log(`installed upstream ${sha ? sha.slice(0, 12) : ref} (${PACKAGE_FILES.length} files, ${skill.description.length} char description)`)
+    return { state, dir: target, skillFile: path.join(target, 'SKILL.md'), skill }
+  }
+
+  /** Make sure a cached package exists, downloading the latest commit if not. */
+  async function ensureContent() {
+    const served = await serve()
+    if (served !== null) return served
+    if (Date.now() - lastFailureAt < RETRY_AFTER_MS) throw new Error('waiting before retrying upstream download')
+
+    let sha = null
+    try {
+      sha = await latestSha(cfg)
+    } catch (error) {
+      warn(`commit lookup failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (sha !== null) return install(sha, { sha })
+
+    // GitHub API unavailable (rate limit, offline): fall back to the branch head.
+    const previous = await readState(cfg.cacheDir)
+    if (previous?.ref) return install(previous.ref, { sha: previous.sha })
+    return install(cfg.branch, { sha: null })
+  }
+
+  /** Reuse one in-flight operation so catalog refreshes do not stampede. */
+  function once(operation) {
+    if (busy !== null) return busy
+    busy = operation().finally(() => { busy = null })
+    return busy
+  }
+
+  async function refreshIfChanged() {
+    const served = await serve()
+    if (served === null) {
+      const result = await ensureContent()
+      control?.invalidate()
+      return result
+    }
+
+    let sha = null
+    try {
+      sha = await latestSha(cfg)
+    } catch (error) {
+      warn(`commit lookup failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    if (sha !== null) {
+      if (served.state.sha === sha) {
+        await writeState(cfg.cacheDir, { ...served.state, checkedAt: new Date().toISOString() })
+        return served
       }
-    },
-    async get(loaded) {
-      if (loaded?.locator?.skillFile !== SKILL_FILE) return undefined
-      const skill = await readSkill()
-      return {
-        path: SKILL_FILE,
-        name: skill.name,
-        description: skill.description,
-        ...(skill.whenToUse === undefined ? {} : { whenToUse: skill.whenToUse }),
-        invocation: { modelInvocable: true, userInvocable: true },
-        source: 'custom',
-        provider: PROVIDER_NAME,
-        resourceBase: { kind: 'directory', path: SKILL_DIR },
-        ...(skill.metadata === undefined ? {} : { metadata: skill.metadata }),
-        content: skill.content,
+      const result = await install(sha, { sha })
+      log(`upstream moved ${String(served.state.sha).slice(0, 12)} -> ${sha.slice(0, 12)}`)
+      control?.invalidate()
+      return result
+    }
+
+    // API unavailable: compare the branch-head SKILL.md instead.
+    const hash = sha256(await remoteSkillText(cfg))
+    if (hash === served.state.skillHash) {
+      await writeState(cfg.cacheDir, { ...served.state, checkedAt: new Date().toISOString() })
+      return served
+    }
+    const result = await install(cfg.branch, { sha: null })
+    log(`upstream branch changed (SKILL.md hash ${hash.slice(0, 12)})`)
+    control?.invalidate()
+    return result
+  }
+
+  function metadataFor(served) {
+    return {
+      upstream: cfg.repo,
+      commit: served.state.sha ?? served.state.ref,
+      cachedAt: served.state.fetchedAt,
+      ...(served.skill.metadata ?? {}),
+    }
+  }
+
+  function candidate(served) {
+    return {
+      path: served.skillFile,
+      name: PROVIDER_NAME,
+      description: served.skill.description,
+      ...(served.skill.whenToUse === undefined ? {} : { whenToUse: served.skill.whenToUse }),
+      invocation: { modelInvocable: true, userInvocable: true },
+      source: 'custom',
+      provider: PROVIDER_NAME,
+      rank: SKILL_RANK,
+      locator: { skillFile: served.skillFile, skillDir: served.dir },
+      resourceBase: { kind: 'directory', path: served.dir },
+      metadata: metadataFor(served),
+    }
+  }
+
+  function definition(served) {
+    return {
+      path: served.skillFile,
+      name: PROVIDER_NAME,
+      description: served.skill.description,
+      ...(served.skill.whenToUse === undefined ? {} : { whenToUse: served.skill.whenToUse }),
+      invocation: { modelInvocable: true, userInvocable: true },
+      source: 'custom',
+      provider: PROVIDER_NAME,
+      resourceBase: { kind: 'directory', path: served.dir },
+      metadata: metadataFor(served),
+      content: served.skill.content,
+    }
+  }
+
+  ctx.effect(() => ctx.skills.registerProvider((providerControl) => {
+    control = providerControl
+    return {
+      name: PROVIDER_NAME,
+      async list() {
+        try {
+          const served = await once(ensureContent)
+          return [candidate(served)]
+        } catch (error) {
+          lastFailureAt = Date.now()
+          warn(`skill unavailable: ${error instanceof Error ? error.message : String(error)}`)
+          return []
+        }
+      },
+      async get(loaded) {
+        if (typeof loaded?.locator?.skillFile !== 'string') return undefined
+        const served = await serve()
+        if (served === null || loaded.locator.skillFile !== served.skillFile) return undefined
+        return definition(served)
+      },
+    }
+  }))
+
+  if (cfg.autoUpdate) {
+    ctx.effect(() => {
+      const kick = setTimeout(() => {
+        once(refreshIfChanged).catch(error => warn(`startup update check failed: ${error instanceof Error ? error.message : String(error)}`))
+      }, STARTUP_DELAY_MS)
+      const interval = setInterval(() => {
+        once(refreshIfChanged).catch(error => warn(`periodic update check failed: ${error instanceof Error ? error.message : String(error)}`))
+      }, cfg.checkHours * 3_600_000)
+      return () => {
+        clearTimeout(kick)
+        clearInterval(interval)
       }
-    },
-  })))
+    })
+  }
 }

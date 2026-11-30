@@ -1,57 +1,41 @@
 NOTICE
 ======
 
-This repository packages the GAPIT AI skill as a DeepSeek Harness (DSH) plugin
-bundle. It is a derivative work. The original copyright notices and licenses of
-the upstream projects apply to the material listed below.
+This repository contains a DeepSeek Harness (DSH) plugin bundle that downloads
+and serves the GAPIT AI skill. The repository itself does not redistribute the
+upstream skill package: at runtime the bundle fetches the files listed below
+from https://github.com/jiabowang/GAPIT-AI and caches them on the user's
+machine.
 
 1. GAPIT AI (skill instructions, references, R templates, question bank)
 -----------------------------------------------------------------------
 Copyright (C) 2026 Jiabo Wang and GAPIT-AI contributors
 Source:  https://github.com/jiabowang/GAPIT-AI
-Version: v1.0-beta.1.5 (released 2026-11-30)
-License: GNU General Public License v3.0 (GPL-3.0), see LICENSE
+License: GNU General Public License v3.0 (GPL-3.0)
 
-Used material:
-  - the skill instructions (upstream .claude/skills/gapit-ai/SKILL.md and
-    .trae/skills/GAPIT-AI/SKILL.md), reorganized into
-    skills/gapit-ai/SKILL.md and skills/gapit-ai/references/;
-  - the GWAS, GS, and GWAS multi-model comparison R templates in
-    skills/gapit-ai/resources/code/templates/;
-  - the public question bank in
-    skills/gapit-ai/resources/question-bank/question_bank_public.jsonl.
+Fetched at runtime (marketplace/gapit-ai/):
+  - SKILL.md (the skill instructions);
+  - resources/gapit_functions.txt (the GAPIT function library);
+  - resources/question_bank_public.jsonl (public question bank);
+  - resources/GAPIT AI coding/GAPIT_AI_GWAS_template.R;
+  - resources/GAPIT AI coding/GAPIT_AI_GS_template.R;
+  - resources/GAPIT AI coding/GAPIT_AI_GWAS_multi_template.R.
 
-Modifications for DSH, made 2026-11-25 and updated 2026-11-30:
-  - repackaged as a DSH plugin bundle (index.js registers a skill provider;
-    cordis.patch.yml inserts the bundle row);
-  - the single large SKILL.md was split into an entry point plus references/
-    for progressive disclosure;
-  - TRAE/Claude specific invocation rules, "主理人模式", billing, feedback-data
-    mandates and platform directory layouts were removed;
-  - file paths were rewritten to the skill's runtime Base directory and the
-    GAPIT_SKILL_DIR environment variable;
-  - upstream v1.2, v1.4, and v1.5 hard rules were merged into
-    references/hard-rules.md, and the v1.4 function summary into
-    references/function-summary.md;
-  - templates were adapted to resolve the bundled library from the Base
-    directory.
+These files are fetched verbatim from the commit the plugin tracks and are
+served to DSH unchanged. They are not part of this repository and remain under
+their upstream copyright and GPL-3.0 terms. The plugin's cache
+($DSH_HOME/plugin-data/gapit-ai) is GPL-3.0 material obtained by the user from
+upstream.
 
-2. GAPIT (bundled function library)
------------------------------------
+2. GAPIT (function library inside the fetched package)
+------------------------------------------------------
 Copyright (C) Jiabo Wang and GAPIT contributors
 Source:  https://github.com/jiabowang/GAPIT
 Version: GAPIT 4.1 (GAPIT.Version = "2026.5.19, GAPIT 4.1")
 License: GPL (>= 2), as declared in GAPIT's DESCRIPTION file
 
-Used material:
-  - skills/gapit-ai/resources/code/gapit_functions.txt (21,143 lines), the
-    GAPIT function library exactly as shipped in GAPIT-AI v1.0-beta.1.5
-    (upstream v1.4 cleanup: trailing test script removed, GAPIT.MAS stub
-    removed, GAPIT.MAF/GAPIT.Main/GAPIT.Power fixes; v1.5 adds the GAPIT.IC
-    NA-phenotype check and fixed 0.01 FarmCPU FDR/QTN thresholds).
-
-Modifications in this repository: none. The file is redistributed verbatim
-inside this GPL-3.0 work, which is permitted by GPL (>= 2).
+The function library arrives as part of the upstream GAPIT AI package and is
+not modified by this plugin.
 
 3. Original work in this repository
 -----------------------------------
@@ -59,6 +43,13 @@ Copyright (C) 2026 Mongfayi
 License: GNU General Public License v3.0 (GPL-3.0), see LICENSE
 
   - index.js, cordis.patch.yml, locale/*.json, icon.svg, README.md, NOTICE.
+
+4. Modifications
+----------------
+Version 2.0.0 (2026-12-01) replaced the earlier bundled copy of the skill with
+a runtime downloader: the bundle no longer contains upstream files, and nothing
+is repackaged or modified before it is served. Versions 1.x were derivative
+works that embedded those files; their history remains in this repository.
 
 Every part of this repository is distributed under GPL-3.0 only. There is no
 warranty, to the extent permitted by law.

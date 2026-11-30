@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.0 — 2026-12-01
+
+- Breaking: the bundle no longer ships a copy of the skill. `index.js` now
+  downloads the upstream `marketplace/gapit-ai` package from
+  `jiabowang/GAPIT-AI` on first activation and serves it from the DSH data
+  directory.
+- Automatic updates: a background check polls the upstream branch (default
+  every 6 hours), installs new commits atomically, keeps the previous commit
+  for in-flight loads, and invalidates the skill catalog so the next load uses
+  the new content.
+- New configuration: `GAPIT_AI_REPO`, `GAPIT_AI_BRANCH`,
+  `GAPIT_AI_CACHE_DIR`, `GAPIT_AI_AUTO_UPDATE`, `GAPIT_AI_CHECK_HOURS`,
+  `GAPIT_AI_TIMEOUT_MS`, and optional `GAPIT_AI_GITHUB_TOKEN`.
+- Network requests go through the system `curl` so the operating system trust
+  store is honored (the bundled Node CA store rejected the local TLS chain).
+- Removed the curated `skills/` payload, `references/`, and DSH-specific
+  reference rewrites; the served content is upstream verbatim.
+
 ## 1.0.2 — 2026-11-30
 
 - Sync the skill with GAPIT AI v1.0-beta.1.5 (2026-11-30):

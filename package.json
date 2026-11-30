@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-gapit-ai",
-  "version": "1.0.2",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "GAPIT AI skill for DeepSeek Harness: GWAS and genomic-selection expert with a bundled GAPIT 4.1 library, R templates, and a real-world question bank.",
+  "description": "DeepSeek Harness plugin that loads the GAPIT AI skill from upstream (jiabowang/GAPIT-AI) and keeps it up to date automatically.",
   "license": "GPL-3.0-only",
   "author": "Mongfayi",
   "repository": {
@@ -40,7 +40,6 @@
     "README.md",
     "LICENSE",
     "NOTICE",
-    "CHANGELOG.md",
-    "skills"
+    "CHANGELOG.md"
   ]
 }
