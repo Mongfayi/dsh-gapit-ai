@@ -23,9 +23,9 @@ Fetched at runtime (marketplace/gapit-ai/):
 
 These files are fetched verbatim from the commit the plugin tracks and are
 served to DSH unchanged. They are not part of this repository and remain under
-their upstream copyright and GPL-3.0 terms. The plugin's cache
-($DSH_HOME/plugin-data/gapit-ai) is GPL-3.0 material obtained by the user from
-upstream.
+their upstream copyright and GPL-3.0 terms. They are cached only for the life
+of the DSH process (OS temporary directory) and deleted when the plugin is
+unloaded or the process exits, so this repository never redistributes them.
 
 2. GAPIT (function library inside the fetched package)
 ------------------------------------------------------

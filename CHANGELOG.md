@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.1 — 2026-12-01
+
+- Uninstall leaves no residue: the downloaded skill package now lives in a
+  per-process directory under the OS temporary directory, which is deleted
+  when the plugin unloads (uninstall, disable, hot reload), again on process
+  exit, and swept at startup for caches left by crashed processes.
+- The legacy 2.0.0 cache under `$DSH_HOME/plugin-data/gapit-ai` is removed at
+  activation. Setting `GAPIT_AI_CACHE_DIR` still opts into a persistent,
+  user-managed cache.
+- README documents the ephemeral cache and the new uninstall semantics.
+
 ## 2.0.0 — 2026-12-01
 
 - Breaking: the bundle no longer ships a copy of the skill. `index.js` now

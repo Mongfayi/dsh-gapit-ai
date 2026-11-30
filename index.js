@@ -2,11 +2,15 @@
  * DSH bundle that publishes the GAPIT AI skill from upstream.
  *
  * The bundle itself carries no upstream content. It downloads the self-contained
- * marketplace skill package from jiabowang/GAPIT-AI into
- * $DSH_HOME/plugin-data/gapit-ai, serves it through a skill provider, and keeps
- * a timer that swaps in new upstream commits without reinstalling the plugin.
+ * marketplace skill package from jiabowang/GAPIT-AI into a per-process directory
+ * under the OS temporary directory, serves it through a skill provider, and
+ * keeps a timer that swaps in new upstream commits without reinstalling the
+ * plugin. That directory is removed when the plugin is unloaded (including
+ * uninstall), when this process exits, and it is swept on the next start if a
+ * previous process died. Nothing is written under $DSH_HOME.
  */
 
+import { rmSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -37,7 +41,6 @@ const MAX_CACHED_COMMITS = 2
 
 /** Resolve settings from the loader row config, environment variables, or defaults. */
 function resolveConfig(config) {
-  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
   const number = (value, fallback) => {
     const parsed = Number(value)
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
@@ -47,11 +50,53 @@ function resolveConfig(config) {
   return {
     repo,
     branch: String(config?.branch ?? process.env.GAPIT_AI_BRANCH ?? DEFAULT_BRANCH).trim(),
-    cacheDir: config?.cacheDir ?? process.env.GAPIT_AI_CACHE_DIR ?? path.join(dshHome, 'plugin-data', 'gapit-ai'),
+    cacheDir: config?.cacheDir ?? process.env.GAPIT_AI_CACHE_DIR ?? null,
     autoUpdate: config?.autoUpdate ?? process.env.GAPIT_AI_AUTO_UPDATE !== '0',
     checkHours: number(config?.checkIntervalHours ?? process.env.GAPIT_AI_CHECK_HOURS, 6),
     timeoutMs: number(config?.timeoutMs ?? process.env.GAPIT_AI_TIMEOUT_MS, 30_000),
   }
+}
+
+/** Temp caches owned by this process; removed on unload and again on exit. */
+const ephemeralCaches = new Set()
+
+process.once('exit', () => {
+  for (const dir of ephemeralCaches) {
+    try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
+  }
+})
+
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
+}
+
+/** Remove per-process caches left behind by crashed hosts. */
+async function sweepStaleCaches() {
+  let entries
+  try { entries = await readdir(os.tmpdir(), { withFileTypes: true }) } catch { return }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const match = /^dsh-gapit-ai-(\d+)-[0-9a-f]+$/.exec(entry.name)
+    if (match === null) continue
+    const pid = Number(match[1])
+    if (pid === process.pid || processAlive(pid)) continue
+    await rm(path.join(os.tmpdir(), entry.name), { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/** Delete the 2.0.0 cache under $DSH_HOME so upgrades leave nothing behind. */
+async function removeLegacyCache(dshHome, log) {
+  const legacy = path.join(dshHome, 'plugin-data', 'gapit-ai')
+  try {
+    if (!(await stat(legacy)).isDirectory()) return
+    await rm(legacy, { recursive: true, force: true })
+    log('removed legacy cache at $DSH_HOME/plugin-data/gapit-ai')
+  } catch { return }
+  try {
+    const parent = path.join(dshHome, 'plugin-data')
+    if ((await readdir(parent)).length === 0) await rm(parent, { recursive: true, force: true })
+  } catch { /* ignore */ }
 }
 
 /** Unquote a single YAML scalar. */
@@ -324,6 +369,23 @@ export function apply(ctx, config) {
   const cfg = resolveConfig(config)
   const log = (message) => ctx.logger?.info?.(`[gapit-ai] ${message}`)
   const warn = (message) => ctx.logger?.warn?.(`[gapit-ai] ${message}`)
+
+  // Default to an ephemeral per-process cache: nothing under $DSH_HOME survives an
+  // uninstall, and the directory dies with the process. An explicit cacheDir /
+  // GAPIT_AI_CACHE_DIR opts into a persistent cache the user owns.
+  const ephemeral = cfg.cacheDir === null
+  if (ephemeral) {
+    cfg.cacheDir = path.join(os.tmpdir(), `dsh-gapit-ai-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
+    ephemeralCaches.add(cfg.cacheDir)
+    ctx.effect(() => () => {
+      ephemeralCaches.delete(cfg.cacheDir)
+      try { rmSync(cfg.cacheDir, { recursive: true, force: true }) } catch (error) {
+        warn(`cache cleanup failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+    void sweepStaleCaches()
+    void removeLegacyCache(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), log)
+  }
 
   const commitsDir = path.join(cfg.cacheDir, 'commits')
   let control = null

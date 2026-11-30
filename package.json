@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-gapit-ai",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
   "description": "DeepSeek Harness plugin that loads the GAPIT AI skill from upstream (jiabowang/GAPIT-AI) and keeps it up to date automatically.",
