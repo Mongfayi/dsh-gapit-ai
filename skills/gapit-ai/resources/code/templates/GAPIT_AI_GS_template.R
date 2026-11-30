@@ -1,6 +1,6 @@
 # =============================================================================
 # GAPIT AI  GS mode code (canonical template)
-# Adapted for DeepSeek Harness from GAPIT-AI v1.0-beta.1.4 (GPL-3.0); modified 2026-11-25.
+# Adapted for DeepSeek Harness from GAPIT-AI v1.0-beta.1.5 (GPL-3.0); modified 2026-11-30.
 # -----------------------------------------------------------------------------
 # Purpose:
 #   A single, reusable template for genomic selection (GS) prediction accuracy
@@ -110,7 +110,10 @@ for (pkg in c("multtest", "snpStats")) {
       if (requireNamespace(pkg, quietly = TRUE)) "OK" else "MISSING (Bioconductor)",
       "\n")
 }
-for (pkg in c("EMMREML", "data.table")) {
+# bigmemory is required by BLINK/FarmCPU (large in-memory matrices).
+# lme4/Matrix: if GAPIT fails with "Matrix ABI version" conflict, reinstall with
+#   install.packages(c("Matrix","lme4"), type="binary")
+for (pkg in c("EMMREML", "data.table", "bigmemory", "lme4", "Matrix")) {
   cat("  package", pkg, ":",
       if (requireNamespace(pkg, quietly = TRUE)) "OK" else "MISSING (optional)",
       "\n")
@@ -119,8 +122,7 @@ cat("-------------------------------\n\n")
 
 gapit_fn <- file.path(skill_dir, "resources", "code", "gapit_functions.txt")
 if (!file.exists(gapit_fn)) {
-  stop("gapit_functions.txt not found at:\n", gapit_fn,
-       "\nSet skill_dir to the skill Base directory from skill_resources, or export GAPIT_SKILL_DIR, then rerun.")
+  stop("gapit_functions.txt not found. Check skill_dir:\n", gapit_fn)
 }
 source(gapit_fn)
 if (!exists("GAPIT", mode = "function")) {

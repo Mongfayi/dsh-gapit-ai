@@ -20,7 +20,8 @@ https://github.com/Mongfayi/dsh-gapit-ai
 ## 提供什么
 
 - 技能目录中的一个 `gapit-ai` 技能（模型可调用，也可由用户主动调用，按需加载）。
-- 技能内容全部随插件分发：`SKILL.md` 是入口，`references/` 按需渐进读取，`resources/` 内置 GAPIT 函数库（21,143 行）、两个 R 模板，以及 304 条真实问题题库。
+- 技能内容全部随插件分发：`SKILL.md` 是入口，`references/` 按需渐进读取，`resources/` 内置 GAPIT 函数库（21,143 行）、三个 R 模板（GWAS、GS、多模型对比），以及 304 条真实问题题库。
+- 已同步上游 GAPIT AI v1.0-beta.1.5：新增多模型 GWAS 对比模板，环境预检加入 `bigmemory` / `lme4` / `Matrix`，并纳入 v1.5 的“用户反馈驱动”硬规则。
 
 不调用技能时不会执行任何代码；bundle 不注册工具，也不改动用户文件。
 

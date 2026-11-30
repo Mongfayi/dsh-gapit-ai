@@ -2,7 +2,7 @@
 
 > 本文件是 `gapit-ai` 技能（GAPIT AI / GAPIT5）的参考文档，按需读取，不必全文背诵。
 > 文中 `${SKILL_DIR}` 指本技能根目录，即加载时 skill_resources 给出的 Base directory（随安装位置变化，不要写死 `~/.dsh/skills/gapit-ai`）。
-> 注意：本文涉及的行号来自旧版函数库，v1.4 起行号会漂移；定位源码请用「函数名 + 片段」，函数签名速查见 `references/function-summary.md`。
+> 注意：本文涉及的行号来自旧版函数库，v1.4 起行号已漂移、v1.5 继续变化；定位源码请用「函数名 + 片段」，函数签名速查见 `references/function-summary.md`。
 
 ## 基于用户反馈的重要更新
 

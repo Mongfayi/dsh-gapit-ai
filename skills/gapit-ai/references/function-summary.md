@@ -455,5 +455,5 @@ myGAPIT_sim <- GAPIT(
 - 提供更准确的问题诊断和建议
 
 **最后更新**: 2026-06-17  
-**数据来源**: `resources/code/gapit_functions.txt`（21,143 行，约 763 KB，v1.0-beta.1.4 版）  
+**数据来源**: `resources/code/gapit_functions.txt`（21,143 行，约 763 KB，v1.0-beta.1.5 版）  
 **维护者**: GAPIT开发团队

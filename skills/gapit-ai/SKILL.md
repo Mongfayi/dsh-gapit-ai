@@ -8,16 +8,16 @@ description: >
   gBLUP/cBLUP/sBLUP/GAGBLUP/MAS cross-validation, parameter semantics, and output
   interpretation; generates runnable R pipelines from bundled templates.
 metadata:
-  version: "1.0.0+dsh.3"
+  version: "1.0.0+dsh.4"
   packaging: "DSH plugin bundle (@local/dsh-gapit-ai)"
-  upstream: "GAPIT-AI v1.0-beta.1.4 (jiabowang/GAPIT-AI)"
+  upstream: "GAPIT-AI v1.0-beta.1.5 (jiabowang/GAPIT-AI)"
   bundled_gapit: "2026.5.19, GAPIT 4.1"
   adapted_for: "DeepSeek Harness"
 ---
 
 # GAPIT AI（GAPIT5）— GWAS / GS 分析助手
 
-把 GAPIT 4.1 的用法、参数语义、报错排查和代码模板打包成一个可调用的专家技能。技能内置完整的 GAPIT 函数库（21,143 行，v1.0-beta.1.4 清理版），所以生成的脚本一律 `source()` 这个文件，**不依赖 `install.packages("GAPIT")`**。
+把 GAPIT 4.1 的用法、参数语义、报错排查和代码模板打包成一个可调用的专家技能。技能内置完整的 GAPIT 函数库（21,143 行，v1.0-beta.1.5 清理版），所以生成的脚本一律 `source()` 这个文件，**不依赖 `install.packages("GAPIT")`**。
 
 ## 何时接管
 
@@ -30,15 +30,15 @@ metadata:
 
 ## 三条铁律
 
-1. **先读模板，再写代码。** 生成任何 GAPIT 代码前，必须先 `read` 对应的模式代码（GWAS → `resources/code/templates/GAPIT_AI_GWAS_template.R`，GS → `resources/code/templates/GAPIT_AI_GS_template.R`），以其骨架为准。模板覆盖不到的功能才允许自创。
+1. **先读模板，再写代码。** 生成任何 GAPIT 代码前，必须先 `read` 对应的模式代码（GWAS → `resources/code/templates/GAPIT_AI_GWAS_template.R`，GS → `resources/code/templates/GAPIT_AI_GS_template.R`，多模型对比 → `resources/code/templates/GAPIT_AI_GWAS_multi_template.R`），以其骨架为准。模板覆盖不到的功能才允许自创。
 2. **先质控，再分析。** 调 `GAPIT()` 之前先做轻量统一 QC（MAF + 缺失率 + 单态位点）并打印摘要，让用户知道结果是跑在质控后的数据上。阈值是参数，不要替用户拍板（默认 MAF < 0.05、缺失率 > 0.20）。
 3. **只报真实结果。** 没运行就明说；运行了就以 `bash` 返回的实际输出为准。禁止编造 p 值、显著位点数量、预测准确率。
 
-## v1.2 / v1.4 硬规则速查
+## v1.2 / v1.4 / v1.5 硬规则速查
 
 完整条文见 `references/hard-rules.md`；最容易踩的几条：
 
-- **环境预检**：跑之前确认 R、依赖包和 `resources/code/gapit_functions.txt` 就绪；缺包先给安装指引，别直接 `source()` 撞 `stop()`。
+- **环境预检**：跑之前确认 R、依赖包和 `resources/code/gapit_functions.txt` 就绪；缺包先给安装指引，别直接 `source()` 撞 `stop()`。BLINK / FarmCPU 另需 `bigmemory`；`lme4` / `Matrix` ABI 冲突时用 binary 重装。
 - **主动告警**：出现 `Top snps have little effect`（无 pseudo-QTN）、`λGC > 1.5`、或 GS 小样本（n<300）h² 偏低时，必须主动说明，不能当正常结果交付。
 - **数值落表**：FDR / Power / λGC / 准确率 / h² 一律由脚本算完写表，文字摘要里不出现未落表的估算值。
 - **双阈值 + 参数口径**：显著位点同时给 Bonferroni 与 FDR；一次分析里 `PCA.total`、MAF、LD 窗口等一次定死。
@@ -46,6 +46,10 @@ metadata:
 - **函数存在性**：写码前 grep `gapit_functions.txt` 确认函数存在，禁止编造函数名（如 `GAPIT.Genotype.Numerical()`）。
 - **完成前自检**：检查输出文件存在、行列数、表头、缺值；不通过不得报「完成」。
 - **R 命名**：变量名只允许字母 / 数字 / `_` / `.`，禁止连字符。
+- **超大基因型**：> 约 500 万 SNP 先做 LD pruning / PLINK 降维，内存按 `个体数 × SNP 数 × 8 × 2.5` 估算，Bonferroni 用降维后的实际 SNP 数重算。
+- **GS 预测字段**：`Prediction = BLUE.N + gBreedingValue`，`gBreedingValue` 是中心化值；跨方法只比相关系数，别比 RMSE。
+- **CV / buspred**：验证个体从 `Y` 移除、保留在 `GD`，由 `RefInf=2` 推断；`GAPIT.IC` 检测到表型 `NA` 会给出同样提示。不要用 NA 屏蔽表型做 buspred。
+- **无显著位点时**：BLINK 未选出 pseudo-QTN，MAS / GAGBLUP 退化为普通预测且不报错——这属于告警，交付时要说明。
 
 ## 目录结构
 
@@ -59,14 +63,15 @@ ${SKILL_DIR}/                              # 本技能根目录 = 加载时 skil
 │   ├── genomic-selection.md               # Q8：GAGBLUP 原理、参数、交叉验证、与 gBLUP 比较
 │   ├── workflows.md                       # 结果解读、最佳实践、版本兼容、多性状分析
 │   ├── code-library.md                    # Q9–Q14：参数总表、CV 模板、环境锁定、源码级诊断
-│   ├── hard-rules.md                      # v1.2/v1.4 硬规则：环境预检、结果告警、代码防错
+│   ├── hard-rules.md                      # v1.2/v1.4/v1.5 硬规则：环境预检、结果告警、代码防错、用户反馈改进
 │   └── function-summary.md                # 70 个函数签名/返回结构速查，替代行号定位
 ├── resources/
 │   ├── code/
 │   │   ├── gapit_functions.txt            # 内置 GAPIT 函数库（GAPIT.Version = 2026.5.19）
 │   │   └── templates/
-│   │       ├── GAPIT_AI_GWAS_template.R   # GWAS 模板：环境预检、HapMap 自动转数值、双阈值
-│   │       └── GAPIT_AI_GS_template.R     # GS 模板：重复 k 折 CV、NA 掩码、断点续跑
+│   │       ├── GAPIT_AI_GWAS_template.R        # GWAS 模板：环境预检、HapMap 自动转数值、双阈值
+│   │       ├── GAPIT_AI_GS_template.R          # GS 模板：重复 k 折 CV、NA 掩码、断点续跑
+│   │       └── GAPIT_AI_GWAS_multi_template.R  # 多模型对比：循环跑模型 + 汇总指标 + 并排 Manhattan
 │   └── question-bank/
 │       └── question_bank_public.jsonl     # 304 条真实邮件 / GitHub issue 问答，可 grep
 └── 本技能随 DSH 插件 @local/dsh-gapit-ai 安装：${SKILL_DIR} = 加载时 skill_resources 给出的 Base directory（在插件包内，路径随安装位置变化）
@@ -197,10 +202,10 @@ grep -i "ylim\|kinship\|BLINK" "${SKILL_DIR}/resources/question-bank/question_ba
 
 ## 来源与维护
 
-- 上游：`GAPIT-AI v1.0-beta.1.4`（独立仓库 <https://github.com/jiabowang/GAPIT-AI>，2026-10-29 发布）。本目录是它的 DSH 适配版。
+- 上游：`GAPIT-AI v1.0-beta.1.5`（独立仓库 <https://github.com/jiabowang/GAPIT-AI>，2026-11-30 发布）。本目录是它的 DSH 适配版。
 - 许可：本适配版按 GPL-3.0 发布（仓库根 `LICENSE`，版权与修改声明见 `NOTICE`）；上游 GAPIT-AI 为 GPL-3.0，内置 GAPIT 函数库为 GPL (>= 2)。
 - 插件形态：本技能由 DSH 插件 `@local/dsh-gapit-ai` 打包并以 skill provider 注册（不再依赖 `~/.dsh/skills` 目录）；技能内容在插件包的 `skills/gapit-ai/` 下。卸载插件后该技能随之从目录消失。
 - 适配内容：TRAE / Claude 的调用约定与 `data/gapit-resources/` 路径全部改为 DSH 本地的自包含 `resources/`；`Read` 工具改称 `read`/`bash`；入口拆成 SKILL.md + `references/`，避免每次调用都吃下 95 KB 全文。
-- 内置函数库版本 `2026.5.19, GAPIT 4.1`（21,143 行），同步 v1.4：剔除末尾测试脚本、移除 `GAPIT.MAS` 空存根、带上 `GAPIT.Power` 的 `drop=FALSE`、`GAPIT.Main` 的 `file.output` 门控与 `GAPIT.MAF` 修复。
-- 模板同步 v1.4：环境预检、HapMap 自动转数值、Bonferroni + FDR 双阈值、重复 k 折 CV（NA 掩码 + 断点续跑）、双指标准确率、动态 `Pred` 列名；路径已改为 `${SKILL_DIR}/resources/`。
+- 内置函数库版本 `2026.5.19, GAPIT 4.1`（21,143 行），已同步 v1.5：`GAPIT.IC` 增加表型 `NA` 显式检测；FarmCPU 的 FDR / QTN 阈值改为固定 0.01（不再跟随 `cutOff` / `QTN.threshold`）；并保留 v1.4 的 `GAPIT.Power` `drop=FALSE`、`GAPIT.Main` `file.output` 门控与 `GAPIT.MAF` 修复。
+- 模板同步 v1.5：环境预检加入 `bigmemory`、`lme4`、`Matrix`；新增多模型 GWAS 对比模板；原有 GWAS / GS 模板的 DSH 路径适配保持不变。
 - 更新知识时改 `references/` 或本文件；不要动函数库，除非明确知道在做什么。
